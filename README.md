@@ -1,0 +1,113 @@
+# Frok Trial Bot — بوت ديسكورد لإصدار أكواد التجربة
+
+بوت شخصي لسيرفر Frok فقط: صاحبه (`1254554467827847343`) يكتب `/trial` في أي قناة بالسيرفر،
+يولّد البوت كود `FROK-TRIAL-XXXXXXXXXX` ويحفظه في Neon Postgres
+(14 يوم من تاريخ الإصدار، 5 فيديوهات) ويرد بنفس الرسالة اللي فيها الكود.
+الموقع يقرأ نفس الجدول عند التفعيل والاستهلاك — الكود يُربط بأول جهاز يفعّله، والعدّاد على السيرفر.
+
+```
+[أنت]  /trial في سيرفر Frok (1550044448229167136) — أو قناة التذاكر، براحتك
+   │
+   ▼
+[Render free web service]  ── INSERT ──▶  [Neon Postgres]  ◀── SELECT/UPDATE ──  [الموقع على Vercel]
+   (healthcheck على :PORT)                      (frok_trials)                        (api/trial/*)
+```
+
+## القفل المطلق — البوت لا يخدم إلا سيرفرك وأنت
+
+مبرمج داخل `bot.py` بقيم افتراضية (ولا تحتاج أي متغير بيئة إضافي):
+
+| القفل | القيمة | المعنى |
+|---|---|---|
+| `GUILD_ID` | `1550044448229167136` | السيرفر الوحيد اللي يشتغل فيه البوت |
+| `OWNER_USER_ID` | `1254554467827847343` | المستخدم الوحيد اللي يقدر يكتب `/trial` |
+
+الضمانات:
+1. **المزامنة مع guild فقط**: الأوامر تُرفع كـguild commands على سيرفر Frok فقط — ما تظهر في أي سيرفر ثاني حتى لو دعوتاه فيه.
+2. **فحص تفاعلي قبل كل أمر**: أي تفاعل من خارج `GUILD_ID` → رد «هذا البوت يعمل داخل سيرفر Frok فقط.» (ephemeral).
+3. **فحص المالك**: أي تفاعل من غير `OWNER_USER_ID` → رد «هذا الأمر غير متاح لك.» (ephemeral).
+4. **طرد تلقائي من أي سيرفر غريب**: لو أحد شارك رابط البوت ودعاه لسيرفر ثاني، أول ما ينضم يطرد نفسه فورًا.
+5. لا يمكن تغليط أي قيمة من الداخل (env override متاح كخيار ثانوي فقط، ليس جزءًا من التشغيل العادي).
+
+كل شيء مجاني: Neon (مجاني بدون بطاقة) · Render free web service (500 ساعة/شهر) · UptimeRobot (مجاني) · موقع Vercel الحالي.
+
+---
+
+## الخطوة 1 — قاعدة البيانات Neon (مجاني) — ✅ تمت
+
+أنشأناها سوا بـرابط `DATABASE_URL` المربوط بحساب Vercel. الجدول `frok_trials` جاهز.
+
+## الخطوة 2 — تطبيق ديسكورد والبوت (٥ دقائق)
+
+1. روح على https://discord.com/developers/applications → **New Application** → الاسم `Frok Trial` → Create.
+2. من القائمة اليسرى: **Bot** → **Reset Token** → انسخ التوكن — هذا `DISCORD_TOKEN` (يظهر مرة وحدة فقط).
+3. ما تحتاج أي **Privileged Gateway Intents** — اسيب الكل مقفولة.
+4. **OAuth2 → URL Generator**:
+   - Scopes: `bot` + `applications.commands`
+   - Bot Permissions: `Send Messages` · `Send Messages in Threads` · `Create Private Threads` · `Embed Links` · `View Channels`
+   - افتح **Generated URL** → اختر سيرفر Frok → Authorize.
+   - (رابط الدعوة يشتغل لسيرفر Frok فقط بحكم القفل أعلاه.)
+
+## الخطوة 3 — ريبو GitHub (٣ دقائق)
+
+```powershell
+cd C:\Users\rogal\haze-desktop\frok-site\tools\trial-bot
+git init; git add .; git commit -m "frok trial bot"; git branch -M main
+git remote add origin https://github.com/<حسابك>/frok-trial-bot.git
+git push -u origin main
+```
+ريبو **Private**. `.gitignore` يمنع أي `.env` يتسرب — التوكن ينحط في Render مباشرة.
+
+## الخطوة 4 — Render: تشغيل البوت 24/7 (٥ دقائق)
+
+1. https://render.com → سجل بحساب GitHub → **New + → Web Service** → ريبو `frok-trial-bot` → **Connect**.
+2. الإعدادات:
+
+| الحقل | القيمة |
+|---|---|
+| Name | `frok-trial-bot` |
+| Region | الأقرب لك |
+| Runtime | `Python 3` |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `python bot.py` |
+| Instance Type | **Free** |
+
+3. **Environment Variables** — فقط متغيرين:
+
+| Key | Value |
+|---|---|
+| `DISCORD_TOKEN` | التوكن من الخطوة 2 |
+| `DATABASE_URL` | رابط Neon اللي ربطناه بـVercel |
+
+4. **Create Web Service** — انتظر البناء. لما يطلع **Live** أخضر افتح `https://frok-trial-bot.onrender.com/` — لازم تشوف `frok-trial-bot ok`.
+
+### ⚠️ Render المجاني ينام بعد 15 دقيقة
+أضف UptimeRobot: https://uptimerobot.com → New Monitor → `HTTP(s)` · URL `https://frok-trial-bot.onrender.com/` · كل **5 دقائق** → Create.
+
+## الخطوة 5 — تجربة كاملة (checklist)
+
+- [ ] داخل سيرفر Frok (أي قناة): اكتب `/trial` → يرد البوت خلال ثانيتين بالكود
+- [ ] `/trial` من مستخدم غيرك → «هذا الأمر غير متاح لك.» (ephemeral)
+- [ ] في سيرفر ثاني → البوت يطرد نفسه أو الأوامر ما تظهر
+- [ ] Neon → `SELECT code FROM frok_trials ORDER BY created_at DESC LIMIT 1;`
+- [ ] https://frok.dev → «كود التجربة» → فتح + حبة «المتبقي 5/5 فيديو · 14 يوم»
+- [ ] حمّل 5 فيديوهات → العداد ينزل → 0/5 → الشاشة تقفل مع زر الشراء
+
+## كلفة التشغيل
+
+| الخدمة | الخطة المجانية |
+|---|---|
+| Neon | 0.5 GB تخزين — تتسبات ذاتيًا بين الطلبات، تصحى مع أول query |
+| Render | 500 ساعة/شهر (يكفي شهر كامل بمراقبة UptimeRobot) |
+| UptimeRobot | 50 مراقبة · 5 دقائق |
+| موقع Vercel | الخطة الحالية |
+
+## مشاكل شائعة
+
+| العرض | السبب/الحل |
+|---|---|
+| `/trial` ما يظهر | تأكد أن البوت موجود في سيرفر Frok، وأنك في السيرفر الصحيح — المزامنة على guild فورية عادة |
+| البوت طاف بعد ربع ساعة | UptimeRobot ما مفعّل — أضف المراقبة |
+| `/trial` من حساب ثاني مايرد هكذا | المطلوب — البوت مغلق على مالك السيرفر فقط |
+| الموقع يقول «خدمة التجربة غير مفعلة» | `DATABASE_URL` غير مضبوط على Vercel Production |
+| الموقع يقول «كود مربوط بجهاز آخر» | صحيح — الكود يربط أول جهاز فقط |
