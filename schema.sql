@@ -11,3 +11,4 @@ CREATE TABLE IF NOT EXISTS frok_trials (
   source      TEXT NOT NULL DEFAULT 'discord'
 );
 CREATE INDEX IF NOT EXISTS frok_trials_expires_idx ON frok_trials (expires_at);
+CREATE INDEX IF NOT EXISTS frok_trials_source_ticket_idx ON frok_trials (source, ticket);

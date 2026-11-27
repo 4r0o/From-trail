@@ -59,6 +59,91 @@ def gen_code() -> str:
     return "FROK-TRIAL-" + "".join(secrets.choice(ALPHABET) for _ in range(10))
 
 
+# ── automated issue endpoint (signed) ─────────────────────────
+# Used only by the separate Gmail delivery site. The bot remains the sole
+# issuer: the site sends a signed request and never writes frok_trials itself.
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
+REQUEST_ID_RE = re.compile(r"^[a-f0-9]{16,64}$")
+
+
+def secret_ok(value: str) -> bool:
+    if not FROK_TRIAL_SYNC_SECRET:
+        return False
+    a = str(value or "").encode("utf-8")
+    b = FROK_TRIAL_SYNC_SECRET.encode("utf-8")
+    return len(a) == len(b) and secrets.compare_digest(a, b)
+
+
+async def issue_code_for_request(request_id: str, email: str, amount: str, gmail_uid: str) -> dict:
+    """Issue (or replay) one code for one Creators.sa paid-message email."""
+    ticket = "mail:" + request_id
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        existing = await conn.fetchrow(
+            """SELECT code, expires_at, max_videos FROM frok_trials
+               WHERE ticket = $1 AND source = 'creators-mail' LIMIT 1""",
+            ticket,
+        )
+        if existing:
+            code = existing["code"]
+            expires_at = existing["expires_at"]
+            max_videos = existing["max_videos"]
+        else:
+            code = gen_code()
+            row = await conn.fetchrow(
+                """
+                INSERT INTO frok_trials (code, expires_at, max_videos, ticket, source)
+                VALUES ($1, now() + interval '14 days', 5, $2, 'creators-mail')
+                RETURNING expires_at, max_videos
+                """,
+                code,
+                ticket,
+            )
+            expires_at = row["expires_at"]
+            max_videos = row["max_videos"]
+
+    # The code must actually activate on frokk.vercel.app before we email it.
+    # Re-syncing an existing code is safe (import uses ON CONFLICT DO NOTHING).
+    if not await sync_code_to_site(code, expires_at, ticket):
+        raise RuntimeError("site_sync_failed")
+
+    log.info("issued automated trial %s for %s (uid=%s, amount=%s)", code, email, gmail_uid, amount)
+    return {
+        "ok": True,
+        "code": code,
+        "expires_at": expires_at.isoformat(),
+        "max_videos": int(max_videos or 5),
+    }
+
+
+async def issue_code_endpoint(request: web.Request):
+    if not secret_ok(request.headers.get("x-frok-sync-secret", "")):
+        return web.json_response({"ok": False, "error": "forbidden"}, status=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "bad_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "bad_json"}, status=400)
+
+    request_id = str(body.get("request_id", "")).strip().lower()
+    email = str(body.get("email", "")).strip().lower()
+    amount = str(body.get("amount", ""))[:20]
+    gmail_uid = str(body.get("gmail_uid", ""))[:40]
+
+    if not REQUEST_ID_RE.fullmatch(request_id):
+        return web.json_response({"ok": False, "error": "invalid_request_id"}, status=400)
+    if not EMAIL_RE.fullmatch(email) or len(email) > 254:
+        return web.json_response({"ok": False, "error": "invalid_email"}, status=400)
+
+    try:
+        result = await issue_code_for_request(request_id, email, amount, gmail_uid)
+        return web.json_response(result)
+    except Exception:
+        log.exception("automated code issue failed")
+        return web.json_response({"ok": False, "error": "issue_failed"}, status=502)
+
+
 async def sync_code_to_site(code: str, expires_at, ticket: str) -> bool:
     """Mirror a Discord-issued code into the website's DB (signed request)."""
     if not FROK_TRIAL_SYNC_SECRET:
@@ -227,6 +312,7 @@ async def main():
     # Render free web services need an open port; UptimeRobot pings it every 5 min.
     app = web.Application()
     app.router.add_get("/", health)
+    app.router.add_post("/api/trial/issue", issue_code_endpoint)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
