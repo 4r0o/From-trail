@@ -9,8 +9,9 @@
 [أنت]  /trial في سيرفر Frok (1550044448229167136) — أو قناة التذاكر، براحتك
    │
    ▼
-[Render free web service]  ── INSERT ──▶  [Neon Postgres]  ◀── SELECT/UPDATE ──  [الموقع على Vercel]
+[Render free web service]  ── INSERT ──▶  [Neon Postgres bot]  ◀── SELECT/UPDATE ──  [الموقع على Vercel]
    (healthcheck على :PORT)                      (frok_trials)                        (api/trial/*)
+              └── POST /api/trial/import (موقّع) ──────────────▶ [Neon Postgres الموقع] (frok_trials)
 ```
 
 ## القفل المطلق — البوت لا يخدم إلا سيرفرك وأنت
@@ -51,7 +52,7 @@
 ## الخطوة 3 — ريبو GitHub (٣ دقائق)
 
 ```powershell
-cd C:\Users\rogal\haze-desktop\frok-site\tools\trial-bot
+cd frok-site\tools\trial-bot
 git init; git add .; git commit -m "frok trial bot"; git branch -M main
 git remote add origin https://github.com/<حسابك>/frok-trial-bot.git
 git push -u origin main
@@ -77,7 +78,11 @@ git push -u origin main
 | Key | Value |
 |---|---|
 | `DISCORD_TOKEN` | التوكن من الخطوة 2 |
-| `DATABASE_URL` | رابط Neon اللي ربطناه بـVercel |
+| `DATABASE_URL` | رابط Neon حق البوت (يقدر يختلف عن رابط الموقع) |
+| `FROK_SITE_API` | `https://frokk.vercel.app` |
+| `FROK_TRIAL_SYNC_SECRET` | نفس القيمة الموضوعة في Vercel (بدون ما نعرضها هنا) |
+
+> بعد كل `/trial` البوت يرسل الكود للموقع عبر `/api/trial/import`، فالكود يشتغل على frokk.vercel.app حتى لو كان البوت يكتب في قاعدة Neon ثانية. البوت يبقى المصدر الوحيد للاكواد.
 
 4. **Create Web Service** — انتظر البناء. لما يطلع **Live** أخضر افتح `https://frok-trial-bot.onrender.com/` — لازم تشوف `frok-trial-bot ok`.
 
@@ -90,7 +95,7 @@ git push -u origin main
 - [ ] `/trial` من مستخدم غيرك → «هذا الأمر غير متاح لك.» (ephemeral)
 - [ ] في سيرفر ثاني → البوت يطرد نفسه أو الأوامر ما تظهر
 - [ ] Neon → `SELECT code FROM frok_trials ORDER BY created_at DESC LIMIT 1;`
-- [ ] https://frok.dev → «كود التجربة» → فتح + حبة «المتبقي 5/5 فيديو · 14 يوم»
+- [ ] https://frokk.vercel.app → «كود التجربة» → فتح + حبة «المتبقي 5/5 فيديو · 14 يوم»
 - [ ] حمّل 5 فيديوهات → العداد ينزل → 0/5 → الشاشة تقفل مع زر الشراء
 
 ## كلفة التشغيل

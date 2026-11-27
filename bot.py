@@ -21,6 +21,11 @@ log = logging.getLogger("frok-trial-bot")
 DISCORD_TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 PORT = int(os.environ.get("PORT", "8080"))
+# The bot stays the only issuer. After INSERT we also mirror the code into the
+# website's Neon DB through a signed endpoint, so it works even if the bot and
+# the site happen to use different DATABASE_URLs.
+FROK_SITE_API = os.environ.get("FROK_SITE_API", "https://frokk.vercel.app").rstrip("/")
+FROK_TRIAL_SYNC_SECRET = os.environ.get("FROK_TRIAL_SYNC_SECRET", "").strip()
 
 # ── hard lock-down ─────────────────────────────────────────
 # The bot functions ONLY in this server …
@@ -52,6 +57,35 @@ ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 def gen_code() -> str:
     return "FROK-TRIAL-" + "".join(secrets.choice(ALPHABET) for _ in range(10))
+
+
+async def sync_code_to_site(code: str, expires_at, ticket: str) -> bool:
+    """Mirror a Discord-issued code into the website's DB (signed request)."""
+    if not FROK_TRIAL_SYNC_SECRET:
+        log.warning("FROK_TRIAL_SYNC_SECRET not set — code only lives in the bot DB")
+        return False
+    payload = {
+        "code": code,
+        "expires_at": expires_at.isoformat(),
+        "max_videos": 5,
+        "ticket": ticket,
+    }
+    try:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                FROK_SITE_API + "/api/trial/import",
+                json=payload,
+                headers={"x-frok-sync-secret": FROK_TRIAL_SYNC_SECRET},
+            ) as resp:
+                if resp.status != 200:
+                    log.warning("site sync failed (%s): %s", resp.status, await resp.text())
+                    return False
+        log.info("synced trial %s to site", code)
+        return True
+    except Exception:
+        log.exception("site sync failed for %s", code)
+        return False
 
 
 intents = discord.Intents.default()  # slash commands only — no privileged intents
@@ -91,6 +125,7 @@ async def trial_cmd(interaction: discord.Interaction):
     try:
         pool = await get_pool()
         code = gen_code()
+        ticket = f"{getattr(interaction.channel, 'id', 0)}/{interaction.user.id}"
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
@@ -99,17 +134,19 @@ async def trial_cmd(interaction: discord.Interaction):
                 RETURNING expires_at
                 """,
                 code,
-                f"{getattr(interaction.channel, 'id', 0)}/{interaction.user.id}",
+                ticket,
             )
         expires = row["expires_at"].strftime("%Y-%m-%d")
+        # Keep the bot as the issuer — the code is mirrored to the site DB.
+        await sync_code_to_site(code, row["expires_at"], ticket)
         msg = (
             f"أهلاً {interaction.user.mention} — كود تجربتك جاهز:\n"
             f"**`{code}`**\n\n"
-            f"الصقه في موقع Frok تحت خانة «كود التجربة» (frok.dev)\n"
+            f"الصقه في موقع Frok تحت خانة «كود التجربة» (frokk.vercel.app)\n"
             f"• 5 فيديوهات كاملة الجودة — نفس نسخة التفعيل\n"
             f"• صالح حتى **{expires}** (14 يوم)\n"
             f"• بدون بطاقة وبدون إنشاء حساب\n\n"
-            f"خلصت الـ5 أو انتهى الوقت؟ التفعيل الكامل من https://buyfrok.vercel.app"
+            f"خلصت الـ5 أو انتهى الوقت؟ التفعيل الكامل من https://frokk.vercel.app"
         )
         await interaction.followup.send(msg)
         log.info("issued trial %s for user %s in guild %s", code, interaction.user.id, interaction.guild_id)
