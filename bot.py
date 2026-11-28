@@ -1,3 +1,4 @@
+import aiohttp
 # Frok Trial Bot
 # Issues 14-day / 5-video trial codes for Frok via a Discord slash command.
 # LOCKED DOWN: works only inside the home guild; /trial is owner-only.
