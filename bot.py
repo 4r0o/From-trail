@@ -7,8 +7,10 @@ import os
 import re
 import sys
 import secrets
+import hashlib
 import asyncio
 import logging
+from datetime import datetime
 
 import asyncpg
 import discord
@@ -208,22 +210,53 @@ async def trial_cmd(interaction: discord.Interaction):
 
     await interaction.response.defer()
     try:
-        pool = await get_pool()
-        code = gen_code()
-        ticket = f"{getattr(interaction.channel, 'id', 0)}/{interaction.user.id}"
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                """
-                INSERT INTO frok_trials (code, expires_at, max_videos, ticket, source)
-                VALUES ($1, now() + interval '14 days', 5, $2, 'discord')
-                RETURNING expires_at
-                """,
-                code,
-                ticket,
-            )
-        expires = row["expires_at"].strftime("%Y-%m-%d")
-        # Keep the bot as the issuer — the code is mirrored to the site DB.
-        await sync_code_to_site(code, row["expires_at"], ticket)
+        code = None
+        expires_at = None
+        # Primary: ask the website to issue the code straight into the table it
+        # reads at activation. No dependency on the bot's own Neon connection.
+        if FROK_TRIAL_SYNC_SECRET:
+            request_id = hashlib.sha256(f"discord:{interaction.id}".encode()).hexdigest()
+            email = f"user{interaction.user.id}@discord.local"
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    FROK_SITE_API + "/api/trial/issue",
+                    json={
+                        "request_id": request_id,
+                        "email": email,
+                        "amount": "0",
+                        "gmail_uid": str(interaction.user.id),
+                    },
+                    headers={"x-frok-sync-secret": FROK_TRIAL_SYNC_SECRET},
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        issued = str(data.get("code") or "").strip().upper()
+                        if issued.startswith("FROK-TRIAL-"):
+                            code = issued
+                            expires_at = datetime.fromisoformat(
+                                str(data.get("expires_at", "")).replace("Z", "+00:00")
+                            )
+            if not code:
+                log.warning("site issuer refused /trial — falling back to local DB")
+        if not code:
+            # Legacy fallback: issue locally and mirror to the website.
+            pool = await get_pool()
+            code = gen_code()
+            ticket = f"{getattr(interaction.channel, 'id', 0)}/{interaction.user.id}"
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO frok_trials (code, expires_at, max_videos, ticket, source)
+                    VALUES ($1, now() + interval '14 days', 5, $2, 'discord')
+                    RETURNING expires_at
+                    """,
+                    code,
+                    ticket,
+                )
+            expires_at = row["expires_at"]
+            await sync_code_to_site(code, expires_at, ticket)
+        expires = expires_at.strftime("%Y-%m-%d")
         msg = (
             f"أهلاً {interaction.user.mention} — كود تجربتك جاهز:\n"
             f"**`{code}`**\n\n"
