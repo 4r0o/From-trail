@@ -32,6 +32,7 @@ FROK_SITE_API = os.environ.get("FROK_SITE_API", "https://frokk.vercel.app").rstr
 FROK_TRIAL_SYNC_SECRET = os.environ.get("FROK_TRIAL_SYNC_SECRET", "").strip()
 # How often the bot pings the website reconciler (roles / expiry / trial sync).
 FROK_SYNC_INTERVAL_SECONDS = max(60, int(os.environ.get("FROK_SYNC_INTERVAL_SECONDS", "300")))
+BOT_VERSION = "2026-12-21-collab"
 
 # ── hard lock-down ─────────────────────────────────────────
 # The bot functions ONLY in this server …
@@ -179,6 +180,32 @@ async def sync_code_to_site(code: str, expires_at, ticket: str) -> bool:
         return False
 
 
+async def site_api_json(method: str, path: str, payload: dict | None = None) -> tuple[int, dict | None]:
+    """Call a signed FROK site API (x-frok-sync-secret). Never raises."""
+    if not FROK_TRIAL_SYNC_SECRET:
+        return 0, None
+    headers = {"x-frok-sync-secret": FROK_TRIAL_SYNC_SECRET}
+    timeout = aiohttp.ClientTimeout(total=20)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.request(method, FROK_SITE_API + path, json=payload, headers=headers) as resp:
+                try:
+                    data = await resp.json()
+                except Exception:
+                    data = None
+                return resp.status, data if isinstance(data, dict) else None
+    except Exception:
+        log.exception("site api request failed: %s %s", method, path)
+        return 0, None
+
+
+def _fmt_num(value) -> str:
+    try:
+        return f"{int(value or 0):,}"
+    except Exception:
+        return str(value or 0)
+
+
 intents = discord.Intents.default()  # slash commands only — no privileged intents
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
@@ -307,6 +334,81 @@ async def trial_stats(interaction: discord.Interaction):
         await interaction.followup.send("تعذرت قراءة الإحصائيات.", ephemeral=True)
 
 
+@tree.command(name="collab", description="آخر طلبات التعاون اللي تنتظر المراجعة")
+async def collab_cmd(interaction: discord.Interaction):
+    if not _is_home(interaction):
+        await interaction.response.send_message("هذا البوت يعمل داخل سيرفر Frok فقط.", ephemeral=True)
+        return
+    if not _is_owner(interaction):
+        await interaction.response.send_message("هذا الأمر غير متاح لك.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    status, data = await site_api_json("GET", "/api/collab/list?status=pending&limit=8")
+    if status == 401:
+        await interaction.followup.send("مفتاح المزامنة غير مطابق — راجع FROK_TRIAL_SYNC_SECRET في Render.", ephemeral=True)
+        return
+    if status != 200 or not data or not data.get("ok"):
+        await interaction.followup.send("تعذر قراءة طلبات التعاون — حاول بعد لحظات.", ephemeral=True)
+        return
+    apps = data.get("applications") or []
+    if not apps:
+        await interaction.followup.send("ما فيه طلبات تعاون قيد المراجعة حالياً ✅", ephemeral=True)
+        return
+
+    lines = []
+    for a in apps[:8]:
+        ref = a.get("ref") or "—"
+        handle = str(a.get("tiktok_handle") or "")
+        tiktok = f"https://www.tiktok.com/@{handle}" if handle else str(a.get("tiktok_url") or "—")
+        uname = a.get("discord_username") or a.get("discord_name") or "—"
+        lines.append(
+            f"**`{ref}`** · {uname} · [@{handle or '—'}]({tiktok})\n"
+            f"└ {a.get('content_category_label') or '—'} · متابعين {_fmt_num(a.get('followers'))} · مشاهدات {_fmt_num(a.get('avg_views'))}\n"
+            f"└ المشاهدات: {a.get('views_level_label') or '—'} · يسألون عن الجودة: {a.get('quality_questions_label') or '—'}"
+        )
+    body = "🤝 **طلبات التعاون قيد المراجعة:**\n\n" + "\n\n".join(lines)
+    body += "\n\nللقبول: `/collab-review ref:<الرقم> status:accepted` · للرفض: `status:rejected`"
+    await interaction.followup.send(body[:1990], ephemeral=True)
+
+
+@tree.command(name="collab-review", description="قبول أو رفض طلب تعاون")
+@app_commands.describe(ref="رقم الطلب مثل CLB-00001", status="القرار")
+@app_commands.choices(status=[
+    app_commands.Choice(name="قبول", value="accepted"),
+    app_commands.Choice(name="رفض", value="rejected"),
+    app_commands.Choice(name="إرجاع لقيد المراجعة", value="pending"),
+])
+async def collab_review_cmd(interaction: discord.Interaction, ref: str, status: app_commands.Choice[str]):
+    if not _is_home(interaction):
+        await interaction.response.send_message("هذا البوت يعمل داخل سيرفر Frok فقط.", ephemeral=True)
+        return
+    if not _is_owner(interaction):
+        await interaction.response.send_message("هذا الأمر غير متاح لك.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    status_value = str(getattr(status, "value", status) or "").strip().lower()
+    code, data = await site_api_json("POST", "/api/collab/review", {"ref": ref, "status": status_value})
+    if code == 200 and data and data.get("ok"):
+        app = data.get("application") or {}
+        labels = {"accepted": "مقبول ✅", "rejected": "مرفوض ❌", "pending": "رجع لقيد المراجعة ⏳"}
+        await interaction.followup.send(
+            f"تم تحديث الطلب **`{app.get('ref') or ref}`** إلى: {labels.get(status_value, status_value)}\n"
+            f"TikTok: @{app.get('tiktok_handle') or '—'} · ديسكورد: {app.get('discord_username') or app.get('discord_name') or '—'}",
+            ephemeral=True,
+        )
+        log.info("collab review %s -> %s by %s", app.get("ref") or ref, status_value, interaction.user.id)
+        return
+    if code == 404:
+        await interaction.followup.send(f"ما لقيت طلب برقم `{ref}` — تأكد من الرقم.", ephemeral=True)
+        return
+    if code == 401:
+        await interaction.followup.send("مفتاح المزامنة غير مطابق — راجع FROK_TRIAL_SYNC_SECRET في Render.", ephemeral=True)
+        return
+    await interaction.followup.send("تعذر تحديث الطلب — حاول بعد لحظات.", ephemeral=True)
+
+
 async def leave_foreign_guilds():
     # Defence in depth: even if the invite link is shared accidentally,
     # the bot walks straight out of any server that isn't home.
@@ -386,10 +488,21 @@ async def health(_):
     return web.Response(text="frok-trial-bot ok")
 
 
+async def version(_):
+    return web.json_response({
+        "ok": True,
+        "service": "frok-trial-bot",
+        "version": BOT_VERSION,
+        "commands": ["trial", "trial-stats", "collab", "collab-review"],
+        "collab_bridge": bool(FROK_TRIAL_SYNC_SECRET),
+    })
+
+
 async def main():
     # Render free web services need an open port; UptimeRobot pings it every 5 min.
     app = web.Application()
     app.router.add_get("/", health)
+    app.router.add_get("/version", version)
     app.router.add_post("/api/trial/issue", issue_code_endpoint)
     runner = web.AppRunner(app)
     await runner.setup()

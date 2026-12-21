@@ -14,6 +14,17 @@
               └── POST /api/trial/import (موقّع) ──────────────▶ [Neon Postgres الموقع] (frok_trials)
 ```
 
+## تحديث 2026-12-21 — طلبات التعاون (collab) — إصدار `2026-12-21-collab`
+
+- أمران جديدان للمالك فقط وداخل سيرفر Frok فقط:
+  - `/collab` — يعرض آخر **8 طلبات تعاون قيد المراجعة** (رقم الطلب، يوزر ديسكورد، رابط TikTok، مجال المحتوى، المتابعين/المشاهدات، هل يسألون عن الجودة).
+  - `/collab-review ref:<CLB-00001> status:<accepted|rejected|pending>` — يحدّث حالة الطلب (قبول / رفض / إرجاع لقيد المراجعة).
+- البوت يكلّم الموقع عبر endpoints موقّعة بنفس `FROK_TRIAL_SYNC_SECRET`:
+  - `GET {FROK_SITE_API}/api/collab/list?status=pending&limit=8`
+  - `POST {FROK_SITE_API}/api/collab/review` بالجسم `{ref, status}`
+- إشعارات الطلبات الجديدة تُرسل من الموقع مباشرة إلى قناة ديسكورد (`1579831222010511471`) عبر توكن البوت (`DISCORD_BOT_TOKEN` في Vercel)، فما تعتمد على صحة نسخة Render.
+- `GET /version` على خدمة البوت يرجّع `{ok, version, commands, collab_bridge}` للتأكد من وصول النشر (بجانب `/` health).
+
 ## تحديث 2026-12-21 — فحص دوري للرتب والاشتراكات (كل 5 دقائق)
 
 - البوت الآن يشغّل حلقة `tasks.loop` داخل العملية (`subscription_sync_loop`) كل **300 ثانية** (قابلة للتعديل عبر `FROK_SYNC_INTERVAL_SECONDS`) تستدعي `GET {FROK_SITE_API}/api/cron/subscriptions` وتعيد:
@@ -21,7 +32,8 @@
   - تحويل أعضاء ديسكورد اللي عندهم رتبة Premium/Plus بدون صف اشتراك إلى اشتراك مؤقت (Premium 180 يوم / Plus 30 يوم + 100 كردت فورية) — ما عدا المشترين القدامى (مدى الحياة) وأصحاب الصفوف المنتهية.
   - إزالة رتب Plus/Premium من الصفوف المنتهية، وفرض سقف **180 يوم كحد أقصى** لرتبة/باقة Premium من تاريخ بدايتها.
   - الأعضاء بدون رتبة مدفوعة يبقون على مسار التجربة المجانية العادي.
-- **مطلوب:** بعد رفع هذا التحديث إلى ريبو Render، أعد نشر خدمة `frok-trial-bot` (أو شغّل Deploy latest commit). الفحص الدوري اليومي في Vercel (`/api/cron/subscriptions` كل 3 صباحاً) يظل احتياطياً.
+- **✅ حالة النشر (2026-12-21):** البوت منشور على Render (`frok-trial-bot`) من ريبو GitHub `4r0o/From-trail` (كوميت `2ba354c`) مع متغيرات صحيحة (`DISCORD_TOKEN` = توكن FROK HELPER الحالي، `FROK_TRIAL_SYNC_SECRET` = القيمة المطابقة لـ Vercel، `DATABASE_URL` = قاعدة Neon الخاصة بالبوت). اللوق يبيّن `slash commands synced … as FROK HELPER` و`subscription sync loop started (every 300s)`، والفحص `https://frok-trial-bot.onrender.com/` يرجّع `frok-trial-bot ok`.
+- **حماية نقطة النهاية:** `GET {FROK_SITE_API}/api/cron/subscriptions` صار يتطلب `x-frok-sync-secret` مطابقاً لـ `FROK_TRIAL_SYNC_SECRET` (البوت يرسله تلقائياً في كل طلب) أو `Authorization: Bearer CRON_SECRET` (كرون Vercel اليومي)؛ بدون ذلك يرجع 401. لذلك `FROK_TRIAL_SYNC_SECRET` في Render وVercel لازم يظلان متطابقين.
 - متغير اختياري: `FROK_SYNC_INTERVAL_SECONDS=300`.
 
 ## القفل المطلق — البوت لا يخدم إلا سيرفرك وأنت
