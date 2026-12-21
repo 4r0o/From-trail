@@ -14,6 +14,16 @@
               └── POST /api/trial/import (موقّع) ──────────────▶ [Neon Postgres الموقع] (frok_trials)
 ```
 
+## تحديث 2026-12-21 — أزرار القبول والرفض على إشعارات التعاون — إصدار `2026-12-21-collab-buttons`
+
+- إشعار طلب التعاون في القناة (`1579831222010511471`) صار فيه **زرّان**:
+  - **قبول ✅** (`collab:accept:<REF>`): يستدعي `POST /api/collab/review {status:"accepted", reviewer_id}` → الموقع يمنح العضو رتبة **FROK Customer** فعلياً عبر Discord API (`grantBuyerRole`)، وبعدها تُعدَّل رسالة الطلب وتُضاف فيها خانة «📌 القرار» بالنتيجة (وتُزال الأزرار) ويرد البوت للمالك برسالة مؤقتة.
+  - **رفض ❌** (`collab:reject:<REF>`): يفتح **Modal** يطلب «سبب الرفض» (إجباري، حتى 500 حرف) → يُرسل `{status:"rejected", reason}` → يُحفظ السبب في العمود `reject_reason` وتُحدَّث رسالة الطلب بخانة «📌 القرار: مرفوض + السبب».
+- الأزرار تعمل للمالك فقط (`OWNER_USER_ID`)؛ أي شخص ثاني يضغطها يأخذ رد مؤقت «هذا الزر مخصص لصاحب السيرفر فقط». وإذا فشل منح رتبة FROK Customer (العضو خارج السيرفر أو رتبة البوت أقل) لا يُقبل الطلب ويظهر للمالك كود الخطأ لإصلاحه وإعادة المحاولة. الطلب المقبول ما يمكن رفضه من نفس الزر.
+- أمر `/collab-review` صار يقبل خيار `reason:` ويطلب السبب عند `status:rejected`، وعند `status:accepted` يمنح الرتبة أيضاً (نفس مسار الموقع).
+- `GET /version` صار يرجع `version: "2026-12-21-collab-buttons"` و`collab_buttons: true`.
+- الموقع: `lib/collab.js` (`acceptApplication` / `rejectApplication` / `getApplicationByRef` / أعمدة `reject_reason`, `reviewed_by`, `reviewed_at`, `role_granted`, `role_error`) و`api/[...path].js` (`/api/collab/review`).
+
 ## تحديث 2026-12-21 — طلبات التعاون (collab) — إصدار `2026-12-21-collab`
 
 - أمران جديدان للمالك فقط وداخل سيرفر Frok فقط:

@@ -32,7 +32,7 @@ FROK_SITE_API = os.environ.get("FROK_SITE_API", "https://frokk.vercel.app").rstr
 FROK_TRIAL_SYNC_SECRET = os.environ.get("FROK_TRIAL_SYNC_SECRET", "").strip()
 # How often the bot pings the website reconciler (roles / expiry / trial sync).
 FROK_SYNC_INTERVAL_SECONDS = max(60, int(os.environ.get("FROK_SYNC_INTERVAL_SECONDS", "300")))
-BOT_VERSION = "2026-12-21-collab"
+BOT_VERSION = "2026-12-21-collab-buttons"
 
 # ── hard lock-down ─────────────────────────────────────────
 # The bot functions ONLY in this server …
@@ -368,18 +368,18 @@ async def collab_cmd(interaction: discord.Interaction):
             f"└ المشاهدات: {a.get('views_level_label') or '—'} · يسألون عن الجودة: {a.get('quality_questions_label') or '—'}"
         )
     body = "🤝 **طلبات التعاون قيد المراجعة:**\n\n" + "\n\n".join(lines)
-    body += "\n\nللقبول: `/collab-review ref:<الرقم> status:accepted` · للرفض: `status:rejected`"
+    body += "\n\nمن رسالة الطلب نفسها: زر «قبول» يمنح رتبة FROK Customer، وزر «رفض» يطلب السبب — أو `/collab-review ref:... status:accepted|rejected reason:...`"
     await interaction.followup.send(body[:1990], ephemeral=True)
 
 
 @tree.command(name="collab-review", description="قبول أو رفض طلب تعاون")
-@app_commands.describe(ref="رقم الطلب مثل CLB-00001", status="القرار")
+@app_commands.describe(ref="رقم الطلب مثل CLB-00001", status="القرار", reason="سبب الرفض (مطلوب عند الرفض)")
 @app_commands.choices(status=[
     app_commands.Choice(name="قبول", value="accepted"),
     app_commands.Choice(name="رفض", value="rejected"),
     app_commands.Choice(name="إرجاع لقيد المراجعة", value="pending"),
 ])
-async def collab_review_cmd(interaction: discord.Interaction, ref: str, status: app_commands.Choice[str]):
+async def collab_review_cmd(interaction: discord.Interaction, ref: str, status: app_commands.Choice[str], reason: str = ""):
     if not _is_home(interaction):
         await interaction.response.send_message("هذا البوت يعمل داخل سيرفر Frok فقط.", ephemeral=True)
         return
@@ -389,16 +389,41 @@ async def collab_review_cmd(interaction: discord.Interaction, ref: str, status: 
 
     await interaction.response.defer(ephemeral=True)
     status_value = str(getattr(status, "value", status) or "").strip().lower()
-    code, data = await site_api_json("POST", "/api/collab/review", {"ref": ref, "status": status_value})
-    if code == 200 and data and data.get("ok"):
+    reason = str(reason or "").strip()
+    if status_value == "rejected" and len(reason) < 2:
+        await interaction.followup.send(
+            "اكتب سبب الرفض في خيار `reason` — مثال: `/collab-review ref:CLB-00001 status:rejected reason:محتواك ما يناسبنا حالياً`",
+            ephemeral=True,
+        )
+        return
+    code, data = await site_api_json(
+        "POST",
+        "/api/collab/review",
+        _review_payload(ref, status_value, interaction.user.id, reason=reason),
+    )
+    data = data or {}
+    if code == 200 and data.get("ok"):
         app = data.get("application") or {}
         labels = {"accepted": "مقبول ✅", "rejected": "مرفوض ❌", "pending": "رجع لقيد المراجعة ⏳"}
+        extra = ""
+        if status_value == "accepted":
+            extra = "\nرتبة **FROK Customer** انمنحت للعضو ✓"
+        elif status_value == "rejected":
+            extra = f"\n**سبب الرفض:** {app.get('reject_reason') or reason}"
         await interaction.followup.send(
             f"تم تحديث الطلب **`{app.get('ref') or ref}`** إلى: {labels.get(status_value, status_value)}\n"
-            f"TikTok: @{app.get('tiktok_handle') or '—'} · ديسكورد: {app.get('discord_username') or app.get('discord_name') or '—'}",
+            f"TikTok: @{app.get('tiktok_handle') or '—'} · ديسكورد: {app.get('discord_username') or app.get('discord_name') or '—'}{extra}",
             ephemeral=True,
         )
         log.info("collab review %s -> %s by %s", app.get("ref") or ref, status_value, interaction.user.id)
+        return
+    if code == 409 and data.get("error") == "role_grant_failed":
+        role_code = data.get("role_code") or "role_grant_failed"
+        await interaction.followup.send(
+            f"تعذّر قبول الطلب — فشل منح رتبة **FROK Customer** (`{role_code}`).\n"
+            "تأكد أن العضو داخل سيرفر FROK وأن رتبة البوت أعلى من رتبة FROK Customer، وبعدها أعد المحاولة.",
+            ephemeral=True,
+        )
         return
     if code == 404:
         await interaction.followup.send(f"ما لقيت طلب برقم `{ref}` — تأكد من الرقم.", ephemeral=True)
@@ -406,7 +431,216 @@ async def collab_review_cmd(interaction: discord.Interaction, ref: str, status: 
     if code == 401:
         await interaction.followup.send("مفتاح المزامنة غير مطابق — راجع FROK_TRIAL_SYNC_SECRET في Render.", ephemeral=True)
         return
-    await interaction.followup.send("تعذر تحديث الطلب — حاول بعد لحظات.", ephemeral=True)
+    await interaction.followup.send(data.get("message") or "تعذر تحديث الطلب — حاول بعد لحظات.", ephemeral=True)
+
+
+def _extract_modal_value(data, want_custom_id: str) -> str:
+    for row in (data or {}).get("components") or []:
+        for comp in row.get("components") or []:
+            if str(comp.get("custom_id") or "") == want_custom_id:
+                return str(comp.get("value") or "").strip()
+    return ""
+
+
+def _collab_link_view(app: dict):
+    url = str((app or {}).get("tiktok_url") or "").strip()
+    if not (url.startswith("https://www.tiktok.com/@") and " " not in url):
+        return None
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label="افتح حساب TikTok", style=discord.ButtonStyle.link, url=url))
+    return view
+
+
+def _embed_with_decision(message, status: str, app: dict, reason: str = "") -> discord.Embed:
+    base = None
+    if message is not None and getattr(message, "embeds", None):
+        base = message.embeds[0]
+    if base is not None:
+        embed = discord.Embed.from_dict(base.to_dict())
+        kept = [f for f in embed.fields if f.name != "📌 القرار"]
+        embed.clear_fields()
+        for f in kept:
+            embed.add_field(name=f.name, value=f.value, inline=f.inline)
+    else:
+        embed = discord.Embed(title="🤝 طلب تعاون جديد — FROK")
+    if status == "accepted":
+        embed.colour = discord.Colour.from_rgb(34, 197, 94)
+        who = f"<@{app.get('discord_id')}>" if app.get("discord_id") else (app.get("discord_username") or "العضو")
+        embed.add_field(
+            name="📌 القرار",
+            value=(
+                f"✅ **مقبول** — تم منح رتبة **FROK Customer** لـ {who}.\n"
+                "يدخل الموقع بحساب ديسكورد مباشرة ويستفيد من الوصول الكامل."
+            ),
+            inline=False,
+        )
+    else:
+        embed.colour = discord.Colour.from_rgb(239, 68, 68)
+        embed.add_field(
+            name="📌 القرار",
+            value=f"❌ **مرفوض**\n**السبب:** {reason or '—'}",
+            inline=False,
+        )
+    return embed
+
+
+async def _resolve_collab_message(interaction: discord.Interaction, msg_id: int):
+    msg = getattr(interaction, "message", None)
+    if msg is not None:
+        return msg
+    cid = getattr(interaction, "channel_id", None)
+    if not cid:
+        channel = getattr(interaction, "channel", None)
+        cid = getattr(channel, "id", None)
+    if not (cid and msg_id):
+        return None
+    try:
+        channel = interaction.client.get_channel(int(cid))
+        if channel is None:
+            channel = await interaction.client.fetch_channel(int(cid))
+        return await channel.fetch_message(int(msg_id))
+    except Exception:
+        log.exception("could not fetch collab notification message %s", msg_id)
+        return None
+
+
+def _review_payload(ref: str, status: str, reviewer_id: int, reason: str = "") -> dict:
+    return {
+        "ref": ref,
+        "status": status,
+        "reason": reason or "",
+        "reviewer_id": str(reviewer_id),
+    }
+
+
+async def _handle_collab_accept(interaction: discord.Interaction, ref: str):
+    code, data = await site_api_json(
+        "POST", "/api/collab/review", _review_payload(ref, "accepted", interaction.user.id)
+    )
+    data = data or {}
+    if code == 200 and data.get("ok"):
+        app = data.get("application") or {}
+        msg = getattr(interaction, "message", None)
+        if msg is not None:
+            try:
+                await msg.edit(embed=_embed_with_decision(msg, "accepted", app), view=_collab_link_view(app))
+            except Exception:
+                log.exception("failed to update accepted collab message for %s", ref)
+        await interaction.followup.send(
+            f"تم قبول الطلب **`{app.get('ref') or ref}`** ومنح رتبة **FROK Customer** ✓",
+            ephemeral=True,
+        )
+        log.info("collab accepted %s by %s", app.get("ref") or ref, interaction.user.id)
+        return
+    if code == 409 and data.get("error") == "role_grant_failed":
+        role_code = data.get("role_code") or "role_grant_failed"
+        await interaction.followup.send(
+            f"تعذّر قبول الطلب — فشل منح رتبة **FROK Customer** (`{role_code}`).\n"
+            "تأكد أن العضو داخل سيرفر FROK وأن رتبة البوت أعلى من رتبة FROK Customer، وبعدها اضغط «قبول» مرة ثانية.",
+            ephemeral=True,
+        )
+        log.warning("collab accept %s role grant failed: %s", ref, role_code)
+        return
+    if code == 404:
+        await interaction.followup.send(f"ما لقيت الطلب `{ref}` — ممكن انحذف.", ephemeral=True)
+        return
+    await interaction.followup.send(data.get("message") or "تعذّر قبول الطلب — حاول بعد لحظات.", ephemeral=True)
+
+
+async def _handle_collab_reject_modal(interaction: discord.Interaction, ref: str, msg_id: int, reason: str):
+    reason = (reason or "").strip()
+    if len(reason) < 2:
+        await interaction.response.send_message("اكتب سبب الرفض (حرفين على الأقل).", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    code, data = await site_api_json(
+        "POST", "/api/collab/review",
+        _review_payload(ref, "rejected", interaction.user.id, reason=reason[:500]),
+    )
+    data = data or {}
+    if code == 200 and data.get("ok"):
+        app = data.get("application") or {}
+        saved_reason = str(app.get("reject_reason") or reason)[:500]
+        msg = await _resolve_collab_message(interaction, msg_id)
+        if msg is not None:
+            try:
+                await msg.edit(
+                    embed=_embed_with_decision(msg, "rejected", app, reason=saved_reason),
+                    view=_collab_link_view(app),
+                )
+            except Exception:
+                log.exception("failed to update rejected collab message for %s", ref)
+        await interaction.followup.send(
+            f"تم رفض الطلب **`{app.get('ref') or ref}`**.\n**السبب:** {saved_reason[:300]}",
+            ephemeral=True,
+        )
+        log.info("collab rejected %s by %s: %s", app.get("ref") or ref, interaction.user.id, saved_reason[:120])
+        return
+    if code == 409 and data.get("error") == "already_accepted":
+        await interaction.followup.send("هذا الطلب مقبول مسبقاً — ما يمكن رفضه.", ephemeral=True)
+        return
+    if code == 404:
+        await interaction.followup.send(f"ما لقيت الطلب `{ref}` — ممكن انحذف.", ephemeral=True)
+        return
+    await interaction.followup.send(data.get("message") or "تعذّر رفض الطلب — حاول بعد لحظات.", ephemeral=True)
+
+
+@client.event
+async def on_interaction(interaction: discord.Interaction):
+    data = interaction.data if isinstance(interaction.data, dict) else {}
+    custom_id = str(data.get("custom_id") or "")
+    if not custom_id.startswith("collab:"):
+        return
+    parts = custom_id.split(":")
+    try:
+        if interaction.type == discord.InteractionType.component:
+            if len(parts) < 3:
+                return
+            action, ref = parts[1], parts[2]
+            if not _is_owner(interaction):
+                await interaction.response.send_message("هذا الزر مخصص لصاحب السيرفر فقط.", ephemeral=True)
+                return
+            if action == "accept":
+                await interaction.response.defer(ephemeral=True)
+                await _handle_collab_accept(interaction, ref)
+                return
+            if action == "reject":
+                msg_id = int(getattr(getattr(interaction, "message", None), "id", 0) or 0)
+                modal = discord.ui.Modal(
+                    title="رفض طلب التعاون",
+                    custom_id=f"collab:reject_modal:{ref}:{msg_id}",
+                    timeout=None,
+                )
+                modal.add_item(discord.ui.TextInput(
+                    label="سبب الرفض",
+                    custom_id="reason",
+                    style=discord.TextStyle.paragraph,
+                    placeholder="اكتب سبب الرفض — بيظهر في القرار بالرسالة.",
+                    required=True,
+                    max_length=500,
+                ))
+                await interaction.response.send_modal(modal)
+                return
+        elif interaction.type == discord.InteractionType.modal_submit:
+            if len(parts) < 3 or parts[1] != "reject_modal":
+                return
+            ref = parts[2]
+            msg_id = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+            if not _is_owner(interaction):
+                await interaction.response.send_message("هذا الإجراء مخصص لصاحب السيرفر فقط.", ephemeral=True)
+                return
+            reason = _extract_modal_value(data, "reason")
+            await _handle_collab_reject_modal(interaction, ref, msg_id, reason)
+            return
+    except Exception:
+        log.exception("collab interaction failed: %s", custom_id)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send("تعذّر تنفيذ العملية — حاول مرة ثانية.", ephemeral=True)
+            else:
+                await interaction.response.send_message("تعذّر تنفيذ العملية — حاول مرة ثانية.", ephemeral=True)
+        except Exception:
+            pass
 
 
 async def leave_foreign_guilds():
@@ -495,6 +729,7 @@ async def version(_):
         "version": BOT_VERSION,
         "commands": ["trial", "trial-stats", "collab", "collab-review"],
         "collab_bridge": bool(FROK_TRIAL_SYNC_SECRET),
+        "collab_buttons": True,
     })
 
 
