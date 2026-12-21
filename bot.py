@@ -322,10 +322,13 @@ async def leave_foreign_guilds():
 async def sync_subscriptions_once():
     """Ask the website to reconcile paid roles, expiries and trial fallback."""
     url = FROK_SITE_API + "/api/cron/subscriptions"
+    headers = {}
+    if FROK_TRIAL_SYNC_SECRET:
+        headers["x-frok-sync-secret"] = FROK_TRIAL_SYNC_SECRET
     try:
         timeout = aiohttp.ClientTimeout(total=75)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url) as resp:
+            async with session.get(url, headers=headers) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     roles = data.get("roles") or {}
