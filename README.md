@@ -14,6 +14,16 @@
               └── POST /api/trial/import (موقّع) ──────────────▶ [Neon Postgres الموقع] (frok_trials)
 ```
 
+## تحديث 2026-12-21 — فحص دوري للرتب والاشتراكات (كل 5 دقائق)
+
+- البوت الآن يشغّل حلقة `tasks.loop` داخل العملية (`subscription_sync_loop`) كل **300 ثانية** (قابلة للتعديل عبر `FROK_SYNC_INTERVAL_SECONDS`) تستدعي `GET {FROK_SITE_API}/api/cron/subscriptions` وتعيد:
+  - تمديد/تأكيد رتب Plus/Premium لأصحاب الاشتراكات النشطة (وإزالة الرتبة الغلط إن وجدت).
+  - تحويل أعضاء ديسكورد اللي عندهم رتبة Premium/Plus بدون صف اشتراك إلى اشتراك مؤقت (Premium 180 يوم / Plus 30 يوم + 100 كردت فورية) — ما عدا المشترين القدامى (مدى الحياة) وأصحاب الصفوف المنتهية.
+  - إزالة رتب Plus/Premium من الصفوف المنتهية، وفرض سقف **180 يوم كحد أقصى** لرتبة/باقة Premium من تاريخ بدايتها.
+  - الأعضاء بدون رتبة مدفوعة يبقون على مسار التجربة المجانية العادي.
+- **مطلوب:** بعد رفع هذا التحديث إلى ريبو Render، أعد نشر خدمة `frok-trial-bot` (أو شغّل Deploy latest commit). الفحص الدوري اليومي في Vercel (`/api/cron/subscriptions` كل 3 صباحاً) يظل احتياطياً.
+- متغير اختياري: `FROK_SYNC_INTERVAL_SECONDS=300`.
+
 ## القفل المطلق — البوت لا يخدم إلا سيرفرك وأنت
 
 مبرمج داخل `bot.py` بقيم افتراضية (ولا تحتاج أي متغير بيئة إضافي):
@@ -79,10 +89,10 @@ git push -u origin main
 |---|---|
 | `DISCORD_TOKEN` | التوكن من الخطوة 2 |
 | `DATABASE_URL` | رابط Neon حق البوت (يقدر يختلف عن رابط الموقع) |
-| `FROK_SITE_API` | `https://frokk.vercel.app` |
+| `FROK_SITE_API` | `https://f4k.vercel.app` |
 | `FROK_TRIAL_SYNC_SECRET` | نفس القيمة الموضوعة في Vercel (بدون ما نعرضها هنا) |
 
-> بعد كل `/trial` البوت يرسل الكود للموقع عبر `/api/trial/import`، فالكود يشتغل على frokk.vercel.app حتى لو كان البوت يكتب في قاعدة Neon ثانية. البوت يبقى المصدر الوحيد للاكواد.
+> بعد كل `/trial` البوت يرسل الكود للموقع عبر `/api/trial/import`، فالكود يشتغل على f4k.vercel.app حتى لو كان البوت يكتب في قاعدة Neon ثانية. البوت يبقى المصدر الوحيد للاكواد.
 
 4. **Create Web Service** — انتظر البناء. لما يطلع **Live** أخضر افتح `https://frok-trial-bot.onrender.com/` — لازم تشوف `frok-trial-bot ok`.
 
@@ -95,7 +105,7 @@ git push -u origin main
 - [ ] `/trial` من مستخدم غيرك → «هذا الأمر غير متاح لك.» (ephemeral)
 - [ ] في سيرفر ثاني → البوت يطرد نفسه أو الأوامر ما تظهر
 - [ ] Neon → `SELECT code FROM frok_trials ORDER BY created_at DESC LIMIT 1;`
-- [ ] https://frokk.vercel.app → «كود التجربة» → فتح + حبة «المتبقي 5/5 فيديو · 14 يوم»
+- [ ] https://f4k.vercel.app → «كود التجربة» → فتح + حبة «المتبقي 5/5 فيديو · 14 يوم»
 - [ ] حمّل 5 فيديوهات → العداد ينزل → 0/5 → الشاشة تقفل مع زر الشراء
 
 ## كلفة التشغيل

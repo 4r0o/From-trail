@@ -1,4 +1,3 @@
-import aiohttp
 # Frok Trial Bot
 # Issues 14-day / 5-video trial codes for Frok via a Discord slash command.
 # LOCKED DOWN: works only inside the home guild; /trial is owner-only.
@@ -15,7 +14,9 @@ from datetime import datetime
 
 import asyncpg
 import discord
+import aiohttp
 from discord import app_commands
+from discord.ext import tasks
 from aiohttp import web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -29,6 +30,8 @@ PORT = int(os.environ.get("PORT", "8080"))
 # the site happen to use different DATABASE_URLs.
 FROK_SITE_API = os.environ.get("FROK_SITE_API", "https://frokk.vercel.app").rstrip("/")
 FROK_TRIAL_SYNC_SECRET = os.environ.get("FROK_TRIAL_SYNC_SECRET", "").strip()
+# How often the bot pings the website reconciler (roles / expiry / trial sync).
+FROK_SYNC_INTERVAL_SECONDS = max(60, int(os.environ.get("FROK_SYNC_INTERVAL_SECONDS", "300")))
 
 # ── hard lock-down ─────────────────────────────────────────
 # The bot functions ONLY in this server …
@@ -316,6 +319,38 @@ async def leave_foreign_guilds():
                 log.exception("could not leave guild %s", g.id)
 
 
+async def sync_subscriptions_once():
+    """Ask the website to reconcile paid roles, expiries and trial fallback."""
+    url = FROK_SITE_API + "/api/cron/subscriptions"
+    try:
+        timeout = aiohttp.ClientTimeout(total=75)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    roles = data.get("roles") or {}
+                    log.info(
+                        "subscription sync: checked=%s expired=%s removed=%s granted=%s failed=%s adopted=%s",
+                        data.get("checked"), data.get("expired"), data.get("rolesRemoved"),
+                        roles.get("granted"), roles.get("failed"), roles.get("adopted"),
+                    )
+                    return True
+                log.warning("subscription sync failed (%s): %s", resp.status, (await resp.text())[:200])
+    except Exception:
+        log.exception("subscription sync request failed")
+    return False
+
+
+@tasks.loop(seconds=FROK_SYNC_INTERVAL_SECONDS)
+async def subscription_sync_loop():
+    await sync_subscriptions_once()
+
+
+@subscription_sync_loop.before_loop
+async def _before_subscription_sync():
+    await client.wait_until_ready()
+
+
 @client.event
 async def on_ready():
     await leave_foreign_guilds()
@@ -326,6 +361,12 @@ async def on_ready():
         log.info("slash commands synced to home guild %s as %s", HOME_GUILD_ID, client.user)
     except Exception:
         log.exception("slash command sync failed")
+    try:
+        if not subscription_sync_loop.is_running():
+            subscription_sync_loop.start()
+            log.info("subscription sync loop started (every %ss)", FROK_SYNC_INTERVAL_SECONDS)
+    except Exception:
+        log.exception("could not start subscription sync loop")
 
 
 @client.event
